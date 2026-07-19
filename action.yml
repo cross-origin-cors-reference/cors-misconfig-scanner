@@ -147,8 +147,13 @@ runs:
 
         # One scan produces every artefact: the requested report plus the JSON
         # and Markdown side reports used for outputs and the job summary.
-        python3 "$ACTION_PATH/cors-scan" "${args[@]}"
-        code=$?
+        #
+        # `|| code=$?` is load-bearing: GitHub runs composite bash steps with
+        # `-e`, so a bare call would abort the step the moment the scanner exits
+        # 1 to report findings -- before we could capture the code, write the
+        # outputs, or honour continue-on-findings.
+        code=0
+        python3 "$ACTION_PATH/cors-scan" "${args[@]}" || code=$?
 
         if [ "$code" = "2" ]; then
           echo "::error::cors-scan could not complete (exit 2); see the log above"
