@@ -1,0 +1,29 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.eggs/
+build/
+dist/
+.venv/
+venv/
+
+# Test and tooling artefacts
+.coverage
+htmlcov/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Scan output
+*.sarif
+cors-scan-report*
+*.summary.json
+*.summary.md
+targets.txt
+
+# Editors and OS
+.idea/
+.vscode/
+*.swp
+.DS_Store

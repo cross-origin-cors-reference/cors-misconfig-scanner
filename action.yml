@@ -1,0 +1,178 @@
+name: "CORS misconfiguration scanner"
+description: >-
+  Probe your own HTTP endpoints for dangerous CORS configurations and report
+  exploitability with remediation. Read-only header inspection; no credentials
+  are ever sent and nothing is exploited.
+author: "cross-origin.com"
+
+branding:
+  icon: shield
+  color: blue
+
+inputs:
+  targets:
+    description: >-
+      Whitespace- or newline-separated list of absolute http(s) URLs to scan.
+      Required unless targets-file or openapi is set.
+    required: false
+    default: ""
+  targets-file:
+    description: "Path to a file with one URL per line ('#' comments allowed)."
+    required: false
+    default: ""
+  openapi:
+    description: "Path to an OpenAPI/Swagger document in JSON (YAML unsupported)."
+    required: false
+    default: ""
+  openapi-base:
+    description: "Base URL for --openapi paths, if the document declares none."
+    required: false
+    default: ""
+  fail-on:
+    description: "Severity that fails the job: info, low, medium, high or critical."
+    required: false
+    default: "high"
+  format:
+    description: "Report format written to the report file: text, json, sarif or markdown."
+    required: false
+    default: "sarif"
+  output:
+    description: "Path for the report file."
+    required: false
+    default: "cors-scan-report"
+  concurrency:
+    description: "Targets probed in parallel."
+    required: false
+    default: "4"
+  delay:
+    description: "Seconds to pause before each request."
+    required: false
+    default: "0"
+  timeout:
+    description: "Per-request timeout in seconds."
+    required: false
+    default: "10"
+  retries:
+    description: "Retries per request after a transport failure."
+    required: false
+    default: "1"
+  preflight:
+    description: "Also send an OPTIONS preflight for every probe origin ('true'/'false')."
+    required: false
+    default: "false"
+  job-summary:
+    description: "Append a Markdown report to the GitHub job summary ('true'/'false')."
+    required: false
+    default: "true"
+  continue-on-findings:
+    description: >-
+      Report findings without failing the step ('true'/'false'). The outputs are
+      still populated so a later step can decide what to do.
+    required: false
+    default: "false"
+
+outputs:
+  report-file:
+    description: "Path of the generated report file."
+    value: ${{ steps.scan.outputs.report-file }}
+  exit-code:
+    description: "Scanner exit code: 0 clean, 1 findings at or above fail-on, 2 error."
+    value: ${{ steps.scan.outputs.exit-code }}
+  findings:
+    description: "Total number of findings across all targets."
+    value: ${{ steps.scan.outputs.findings }}
+  highest-severity:
+    description: "Highest severity observed, or 'none'."
+    value: ${{ steps.scan.outputs.highest-severity }}
+
+runs:
+  using: composite
+  steps:
+    - name: Run cors-misconfig-scanner
+      id: scan
+      shell: bash
+      env:
+        INPUT_TARGETS: ${{ inputs.targets }}
+        INPUT_TARGETS_FILE: ${{ inputs.targets-file }}
+        INPUT_OPENAPI: ${{ inputs.openapi }}
+        INPUT_OPENAPI_BASE: ${{ inputs.openapi-base }}
+        INPUT_FAIL_ON: ${{ inputs.fail-on }}
+        INPUT_FORMAT: ${{ inputs.format }}
+        INPUT_OUTPUT: ${{ inputs.output }}
+        INPUT_CONCURRENCY: ${{ inputs.concurrency }}
+        INPUT_DELAY: ${{ inputs.delay }}
+        INPUT_TIMEOUT: ${{ inputs.timeout }}
+        INPUT_RETRIES: ${{ inputs.retries }}
+        INPUT_PREFLIGHT: ${{ inputs.preflight }}
+        INPUT_JOB_SUMMARY: ${{ inputs.job-summary }}
+        INPUT_CONTINUE: ${{ inputs.continue-on-findings }}
+        ACTION_PATH: ${{ github.action_path }}
+        CORS_SCAN_NO_BANNER: "1"
+      run: |
+        set -uo pipefail
+
+        case "$INPUT_FORMAT" in
+          text) fmt_flag=""; ext="txt" ;;
+          json) fmt_flag="--json"; ext="json" ;;
+          sarif) fmt_flag="--sarif"; ext="sarif" ;;
+          markdown) fmt_flag="--markdown"; ext="md" ;;
+          *) echo "::error::unknown format '$INPUT_FORMAT' (use text, json, sarif or markdown)"; exit 2 ;;
+        esac
+
+        report="${INPUT_OUTPUT}.${ext}"
+        summary_json="${INPUT_OUTPUT}.summary.json"
+        summary_md="${INPUT_OUTPUT}.summary.md"
+
+        args=()
+        for target in $INPUT_TARGETS; do args+=("$target"); done
+        if [ -n "$INPUT_TARGETS_FILE" ]; then args+=(--targets-file "$INPUT_TARGETS_FILE"); fi
+        if [ -n "$INPUT_OPENAPI" ]; then args+=(--openapi "$INPUT_OPENAPI"); fi
+        if [ -n "$INPUT_OPENAPI_BASE" ]; then args+=(--openapi-base "$INPUT_OPENAPI_BASE"); fi
+        if [ "$INPUT_PREFLIGHT" = "true" ]; then args+=(--preflight); fi
+        if [ -n "$fmt_flag" ]; then args+=("$fmt_flag"); fi
+
+        args+=(
+          --fail-on "$INPUT_FAIL_ON"
+          --concurrency "$INPUT_CONCURRENCY"
+          --delay "$INPUT_DELAY"
+          --timeout "$INPUT_TIMEOUT"
+          --retries "$INPUT_RETRIES"
+          --color never
+          --no-banner
+          --quiet
+          --output "$report"
+          --also-json "$summary_json"
+          --also-markdown "$summary_md"
+        )
+
+        # One scan produces every artefact: the requested report plus the JSON
+        # and Markdown side reports used for outputs and the job summary.
+        python3 "$ACTION_PATH/cors-scan" "${args[@]}"
+        code=$?
+
+        if [ "$code" = "2" ]; then
+          echo "::error::cors-scan could not complete (exit 2); see the log above"
+          exit 2
+        fi
+
+        findings=$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d["summary"]["findings"])' "$summary_json" 2>/dev/null || echo 0)
+        highest=$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d["summary"]["highest_severity"] or "none")' "$summary_json" 2>/dev/null || echo none)
+
+        {
+          echo "report-file=$report"
+          echo "exit-code=$code"
+          echo "findings=$findings"
+          echo "highest-severity=$highest"
+        } >> "$GITHUB_OUTPUT"
+
+        if [ "$INPUT_JOB_SUMMARY" = "true" ] && [ -n "${GITHUB_STEP_SUMMARY:-}" ] && [ -f "$summary_md" ]; then
+          cat "$summary_md" >> "$GITHUB_STEP_SUMMARY"
+        fi
+
+        echo "cors-scan finished: $findings finding(s), highest severity $highest, report $report"
+
+        if [ "$code" = "1" ] && [ "$INPUT_CONTINUE" != "true" ]; then
+          echo "::error::CORS findings at or above '$INPUT_FAIL_ON'; see $report"
+          exit 1
+        fi
+        exit 0

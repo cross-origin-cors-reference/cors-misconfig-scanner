@@ -1,0 +1,71 @@
+# Example: scan your own endpoints from CI.
+#
+# Copy this file into the repository whose API you want to check. It checks the
+# scanner out into a subdirectory and runs the composite action from there, so
+# it works unchanged from any repository.
+#
+# Disabled by default. It runs only when you start it by hand from the Actions
+# tab, because scanning must be a deliberate act against hosts you are
+# authorised to test. To run it on a schedule or on every deploy, add the
+# trigger you want to `on:` below - and make sure the targets are yours.
+
+name: example CORS scan
+
+on:
+  workflow_dispatch:
+    inputs:
+      targets:
+        description: "Space-separated URLs you are authorised to scan"
+        required: true
+        default: "https://api.example.com/v1/status"
+      fail-on:
+        description: "Severity that fails the run"
+        required: false
+        default: "high"
+
+permissions:
+  contents: read
+  security-events: write # required to upload SARIF to code scanning
+
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out the scanner
+        uses: actions/checkout@v4
+        with:
+          repository: cross-origin-com/cors-misconfig-scanner
+          path: cors-misconfig-scanner
+
+      - name: Scan
+        id: scan
+        uses: ./cors-misconfig-scanner
+        with:
+          targets: ${{ inputs.targets }}
+          fail-on: ${{ inputs.fail-on }}
+          format: sarif
+          output: cors-scan
+          delay: "0.2" # be gentle with production
+          continue-on-findings: "true" # let the SARIF upload happen first
+
+      - name: Upload SARIF to code scanning
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: ${{ steps.scan.outputs.report-file }}
+          category: cors-misconfig-scanner
+
+      - name: Keep the reports as an artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: cors-scan-reports
+          path: |
+            cors-scan.sarif
+            cors-scan.summary.json
+            cors-scan.summary.md
+
+      - name: Fail the run if the threshold was tripped
+        if: steps.scan.outputs.exit-code == '1'
+        run: |
+          echo "Highest severity: ${{ steps.scan.outputs.highest-severity }}"
+          echo "Findings: ${{ steps.scan.outputs.findings }}"
+          exit 1
